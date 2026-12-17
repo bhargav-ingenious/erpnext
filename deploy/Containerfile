@@ -1,0 +1,24 @@
+# syntax=docker/dockerfile:1
+FROM frappe/erpnext:v16.63.0@sha256:de6a89a1f2ea3fd5268ecdccda8ce8d42880abba1545238726dbc055f9c3df41 AS stock
+FROM frappe/build:v16.65.0@sha256:335c56136d6485d53f388bcff9630026b7f43e2d54a398aea78066d388cd28fe AS build
+
+USER frappe
+COPY --chown=frappe:0 apps.json /opt/frappe/apps.json
+RUN bench init --apps_path=/opt/frappe/apps.json \
+        --frappe-branch=v16.65.0 --no-procfile --no-backups \
+        --skip-redis-config-generation /home/frappe/frappe-bench \
+    && cd /home/frappe/frappe-bench \
+    && printf '{}\n' > sites/common_site_config.json \
+    && find apps -mindepth 1 -name .git -type d -prune -exec rm -rf {} + \
+    && chmod -R g=u .
+
+FROM frappe/base:v16.65.0@sha256:4fc60b719bade896e835d8aefc6fb555efe70fc34dc3f468704826cc95de5697
+COPY --from=stock /usr/local/bin/entrypoint.sh /usr/local/bin/start.sh /usr/local/bin/
+COPY --from=build --chown=frappe:0 /home/frappe/frappe-bench /home/frappe/frappe-bench
+
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+RUN mv sites/assets assets
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["start.sh"]

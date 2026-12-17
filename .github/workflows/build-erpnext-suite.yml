@@ -1,0 +1,59 @@
+name: Build ERPNext suite
+
+on:
+  push:
+    branches: [deploy-coolify-addons, deploy-coolify]
+    paths:
+      - deploy/**
+      - .github/workflows/build-erpnext-suite.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: erpnext-suite-image
+
+jobs:
+  build:
+    if: github.repository == 'bhargav-ingenious/erpnext'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      ERPNEXT_IMAGE: ghcr.io/bhargav-ingenious/erpnext-suite:16.63.0-hrms16.61.0-crm16.9.0
+      COMPOSE_PROJECT_NAME: erpnext-suite-test
+      COMPOSE_FILE: compose.coolify.yaml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the combined image
+        run: |
+          docker build --label org.opencontainers.image.source=https://github.com/bhargav-ingenious/erpnext \
+            --tag "$ERPNEXT_IMAGE" --file deploy/Containerfile deploy
+
+      - name: Install the apps on an isolated test site
+        run: |
+          export SERVICE_PASSWORD_64_DB="$(openssl rand -hex 32)"
+          export SERVICE_PASSWORD_64_ADMIN="$(openssl rand -hex 32)"
+          docker compose pull db redis-cache redis-queue
+          docker compose up -d --pull never --wait --wait-timeout 540
+          apps=$(docker compose exec -T backend bench --site erp.bingenious.com list-apps --format json)
+          for app in frappe erpnext hrms crm; do
+            jq --exit-status --arg app "$app" 'has($app)' <<< "$apps"
+          done
+          docker compose exec -T frontend curl --fail --silent --show-error \
+            http://127.0.0.1:8080/api/method/ping | jq --exit-status '.message == "pong"'
+
+      - name: Show test logs on failure
+        if: failure()
+        run: docker compose logs --no-color --tail=100 create-site backend frontend
+
+      - name: Publish the tested image
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$ERPNEXT_IMAGE"

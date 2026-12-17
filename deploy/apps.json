@@ -1,0 +1,14 @@
+[
+  {
+    "url": "https://github.com/bhargav-ingenious/erpnext.git",
+    "branch": "v16.63.0"
+  },
+  {
+    "url": "https://github.com/bhargav-ingenious/hrms.git",
+    "branch": "v16.61.0"
+  },
+  {
+    "url": "https://github.com/bhargav-ingenious/crm.git",
+    "branch": "v16.9.0"
+  }
+]
