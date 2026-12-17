@@ -1,6 +1,5 @@
 x-erpnext: &erpnext
-  image: ${ERPNEXT_IMAGE:-bingenious-erpnext:16.63.0-hrms16.61.0-crm16.9.0}
-  pull_policy: never
+  image: frappe/erpnext:v16.63.0
   restart: unless-stopped
   volumes:
     - sites:/home/frappe/frappe-bench/sites
@@ -75,19 +74,17 @@ services:
     entrypoint: [bash, -ec]
     command:
       - |
+        : "$${DB_ROOT_PASSWORD:?Coolify must generate the database password}"
+        : "$${ADMIN_PASSWORD:?Coolify must generate the Administrator password}"
         wait-for-it -t 60 redis-cache:6379
         wait-for-it -t 60 redis-queue:6379
         if [ -f sites/erp.bingenious.com/site_config.json ]; then
-          bench --site erp.bingenious.com backup --with-files --compress --ignore-backup-conf
+          bench --site erp.bingenious.com install-app erpnext
         else
-          : "$${DB_ROOT_PASSWORD:?Coolify must generate the database password}"
-          : "$${ADMIN_PASSWORD:?Coolify must generate the Administrator password}"
           bench new-site --mariadb-user-host-login-scope='%' \
             --db-root-username=root --db-root-password="$$DB_ROOT_PASSWORD" \
-            --admin-password="$$ADMIN_PASSWORD" --set-default erp.bingenious.com
+            --admin-password="$$ADMIN_PASSWORD" --install-app erpnext --set-default erp.bingenious.com
         fi
-        bench --site erp.bingenious.com install-app erpnext hrms crm
-        bench --site erp.bingenious.com migrate
         bench --site erp.bingenious.com set-config host_name https://erp.bingenious.com
 
   backend:
