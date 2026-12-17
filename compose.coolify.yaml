@@ -1,5 +1,5 @@
 x-erpnext: &erpnext
-  image: ${ERPNEXT_IMAGE:-bingenious-erpnext:16.63.0-hrms16.61.0-crm16.9.0}
+  image: ${ERPNEXT_IMAGE:-bingenious-erpnext:16.63.0-hrms16.61.0-crm16.9.0-runtime}
   pull_policy: never
   restart: unless-stopped
   volumes:

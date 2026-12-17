@@ -10,6 +10,11 @@ RUN bench init --apps_path=/opt/frappe/apps.json \
     && cd /home/frappe/frappe-bench \
     && printf '{}\n' > sites/common_site_config.json \
     && find apps -mindepth 1 -name .git -type d -prune -exec rm -rf {} + \
+    && rm -rf apps/frappe/flow/node_modules \
+        apps/erpnext/banking/node_modules apps/erpnext/islands/node_modules \
+        apps/hrms/frontend/node_modules apps/hrms/roster/node_modules apps/hrms/islands/node_modules \
+        apps/crm/frontend/node_modules \
+    && mv sites/assets assets \
     && chmod -R g=u .
 
 FROM frappe/base:v16.65.0@sha256:4fc60b719bade896e835d8aefc6fb555efe70fc34dc3f468704826cc95de5697
@@ -18,7 +23,6 @@ COPY --from=build --chown=frappe:0 /home/frappe/frappe-bench /home/frappe/frappe
 
 USER frappe
 WORKDIR /home/frappe/frappe-bench
-RUN mv sites/assets assets
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["start.sh"]
