@@ -2,18 +2,18 @@ name: Build ERPNext suite
 
 on:
   push:
-    branches: [deploy-coolify-addons, deploy-coolify]
+    branches: [deploy-coolify-addons]
     paths:
       - deploy/**
       - .github/workflows/build-erpnext-suite.yml
   workflow_dispatch:
 
 permissions:
-  contents: read
-  packages: write
+  contents: write
 
 concurrency:
   group: erpnext-suite-image
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -21,7 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      ERPNEXT_IMAGE: ghcr.io/bhargav-ingenious/erpnext-suite:16.63.0-hrms16.61.0-crm16.9.0
+      ERPNEXT_IMAGE: bingenious-erpnext:16.63.0-hrms16.61.0-crm16.9.0
+      RELEASE_TAG: erpnext-suite-v16.63.0-hrms16.61.0-crm16.9.0
       COMPOSE_PROJECT_NAME: erpnext-suite-test
       COMPOSE_FILE: compose.coolify.yaml
     steps:
@@ -42,7 +43,7 @@ jobs:
           docker compose up -d --pull never --wait --wait-timeout 540
           apps=$(docker compose exec -T backend bench --site erp.bingenious.com list-apps --format json)
           for app in frappe erpnext hrms crm; do
-            jq --exit-status --arg app "$app" 'has($app)' <<< "$apps"
+            jq --exit-status --arg app "$app" '."erp.bingenious.com" | index($app) != null' <<< "$apps"
           done
           docker compose exec -T frontend curl --fail --silent --show-error \
             http://127.0.0.1:8080/api/method/ping | jq --exit-status '.message == "pong"'
@@ -53,7 +54,11 @@ jobs:
 
       - name: Publish the tested image
         env:
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$ERPNEXT_IMAGE"
+          docker image save "$ERPNEXT_IMAGE" | gzip -1 > erpnext-suite-linux-amd64.tar.gz
+          sha256sum erpnext-suite-linux-amd64.tar.gz > erpnext-suite-linux-amd64.tar.gz.sha256
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" \
+            --title 'ERPNext 16.63.0 with Frappe HR 16.61.0 and CRM 16.9.0' \
+            --notes 'Linux AMD64 image built from the pinned public app sources in deploy/apps.json. The image was verified on an isolated ERPNext site before publication.' \
+            erpnext-suite-linux-amd64.tar.gz erpnext-suite-linux-amd64.tar.gz.sha256
