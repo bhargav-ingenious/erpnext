@@ -4,12 +4,13 @@ on:
   push:
     branches: [deploy-coolify-addons]
     paths:
+      - compose.coolify.yaml
       - deploy/**
       - .github/workflows/build-erpnext-suite.yml
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: erpnext-suite-image
@@ -22,7 +23,6 @@ jobs:
     timeout-minutes: 35
     env:
       ERPNEXT_IMAGE: bingenious-erpnext:16.63.0-hrms16.61.0-crm16.9.0
-      RELEASE_TAG: erpnext-suite-v16.63.0-hrms16.61.0-crm16.9.0
       COMPOSE_PROJECT_NAME: erpnext-suite-test
       COMPOSE_FILE: compose.coolify.yaml
     steps:
@@ -35,30 +35,59 @@ jobs:
           docker build --label org.opencontainers.image.source=https://github.com/bhargav-ingenious/erpnext \
             --tag "$ERPNEXT_IMAGE" --file deploy/Containerfile deploy
 
-      - name: Install the apps on an isolated test site
+      - name: Upgrade an isolated copy of the ERPNext stack
         run: |
           export SERVICE_PASSWORD_64_DB="$(openssl rand -hex 32)"
           export SERVICE_PASSWORD_64_ADMIN="$(openssl rand -hex 32)"
-          docker compose pull db redis-cache redis-queue
+          echo "::add-mask::$SERVICE_PASSWORD_64_DB"
+          echo "::add-mask::$SERVICE_PASSWORD_64_ADMIN"
+          echo "SERVICE_PASSWORD_64_DB=$SERVICE_PASSWORD_64_DB" >> "$GITHUB_ENV"
+          echo "SERVICE_PASSWORD_64_ADMIN=$SERVICE_PASSWORD_64_ADMIN" >> "$GITHUB_ENV"
+
+          git fetch --no-tags --depth 1 origin b09306330248d8133ea070ca9d0a6d014162cec4
+          baseline="$RUNNER_TEMP/erpnext-baseline.yaml"
+          git show FETCH_HEAD:compose.coolify.yaml > "$baseline"
+          docker compose -f "$baseline" up -d --wait --wait-timeout 540
+          docker compose -f "$baseline" exec -T backend jq -er .db_name \
+            sites/erp.bingenious.com/site_config.json > "$RUNNER_TEMP/erpnext-test-db"
+          docker compose -f "$baseline" down
+
           docker compose up -d --pull never --wait --wait-timeout 540
+          db=$(docker compose exec -T backend jq -er .db_name sites/erp.bingenious.com/site_config.json)
+          test "$db" = "$(cat "$RUNNER_TEMP/erpnext-test-db")"
           apps=$(docker compose exec -T backend bench --site erp.bingenious.com list-apps --format json)
           for app in frappe erpnext hrms crm; do
             jq --exit-status --arg app "$app" '."erp.bingenious.com" | index($app) != null' <<< "$apps"
           done
+
+      - name: Sign in and check both apps
+        run: |
           docker compose exec -T frontend curl --fail --silent --show-error \
             http://127.0.0.1:8080/api/method/ping | jq --exit-status '.message == "pong"'
+          docker compose exec -T -e SERVICE_PASSWORD_64_ADMIN frontend bash -euo pipefail <<'CHECK_APPS'
+          site=http://127.0.0.1:8080
+          cookies=$(mktemp)
+          trap 'rm -f "$cookies"' EXIT
+          curl --fail --silent --show-error --cookie-jar "$cookies" \
+            --data-urlencode usr=Administrator \
+            --data-urlencode "pwd=$SERVICE_PASSWORD_64_ADMIN" \
+            "$site/api/method/login" | jq --exit-status '.message == "Logged In"'
+
+          for route in /desk/hr-setup /crm; do
+            status=$(curl --fail --silent --show-error --cookie "$cookies" \
+              --output /dev/null --write-out '%{http_code}' "$site$route")
+            test "$status" = 200
+            printf '%s returned HTTP %s\n' "$route" "$status"
+          done
+
+          for doctype in 'Leave Type' 'Salary Structure' 'CRM Lead'; do
+            path=$(jq -rn --arg doctype "$doctype" '$doctype | @uri')
+            curl --fail --silent --show-error --cookie "$cookies" \
+              "$site/api/resource/$path?limit_page_length=1" | jq --exit-status '.data | type == "array"'
+            printf '%s read succeeded\n' "$doctype"
+          done
+          CHECK_APPS
 
       - name: Show test logs on failure
         if: failure()
         run: docker compose logs --no-color --tail=100 create-site backend frontend
-
-      - name: Publish the tested image
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          docker image save "$ERPNEXT_IMAGE" | gzip -1 > erpnext-suite-linux-amd64.tar.gz
-          sha256sum erpnext-suite-linux-amd64.tar.gz > erpnext-suite-linux-amd64.tar.gz.sha256
-          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" \
-            --title 'ERPNext 16.63.0 with Frappe HR 16.61.0 and CRM 16.9.0' \
-            --notes 'Linux AMD64 image built from the pinned public app sources in deploy/apps.json. The image was verified on an isolated ERPNext site before publication.' \
-            erpnext-suite-linux-amd64.tar.gz erpnext-suite-linux-amd64.tar.gz.sha256
